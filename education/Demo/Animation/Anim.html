@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+    <h1></h1>
+</body>
+<footer>
+  <script src="../../../dist/wex.js"></script>
+  <script src="../../../dist/wex-anim.js"></script>
+    <script>
+        $('#wire-test')
+            .state({ posts: {} })
+            .animate('test', timeline => {
+                timeline
+                    .from(".logo", {
+                        y: -100,
+                        opacity: 0,
+                        duration: 1
+                    })
+                    .from(".title", {
+                        x: -100,
+                        opacity: 0,
+                        duration: 1
+                    })
+                    .from(".description", {
+                        y: 50,
+                        opacity: 0,
+                        duration: 0.7
+                    })
+                    .from(".button", {
+                        scale: 0,
+                        duration: 0.5
+                    });
+            })
+            .on('$mount', state => {
+                $anim('test').play();       // Запустить
+                $anim('test').pause();      // Приостановить
+                $anim('test').resume();     // Продолжить
+                $anim('test').reverse();    // В обратном направлении
+                $anim('test').restart();    // Начать заново
+                $anim('test').seek(1.5);    // Перейти к 1.5 секунды
+                $anim('test').timeScale(2); // Ускорить в 2 раза
+                $anim('test').progress(0.5);// Перейти на 50%
+                $anim('test').kill();       // Уничтожить
+            })
+            .mount()
+    </script>
+</footer>
+</html>

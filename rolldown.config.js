@@ -32,12 +32,14 @@ module.exports = (env = {}) => {
     const docs = !!env.docs;
     const dist = path.join(__dirname, 'dist');
 
-    // Rolldown передаёт в globals уже разрешённый абсолютный путь (/.../src/wex.js), а не строку из import,
-    // поэтому ключ externals ищем сначала точно, потом по имени файла ('../../wex.js' -> 'wex.js')
+    // Rolldown передаёт в globals уже разрешённый абсолютный путь.
+    // Поэтому сначала ищем точное совпадение, затем совпадение по имени файла.
     const makeGlobals = (externals) => (id) => {
         if (externals[id]) return externals[id];
+
         const base = id.split(/[\\/]/).pop();
         const key = Object.keys(externals).find(k => k.split('/').pop() === base);
+
         return key ? externals[key] : undefined;
     };
 
@@ -73,10 +75,12 @@ module.exports = (env = {}) => {
         }
     });
 
-    const coreExternals = { jquery: 'jQuery' };
-    const docLib = { 'WexDoc': 'WexDoc' };
+    const coreExternals = {
+        jquery: 'jQuery'
+    };
 
     // ---------- Ядро ----------
+
     const coreBundle = createConfig({
         entry: 'src/index.js',
         filename: 'wex.js',
@@ -99,9 +103,18 @@ module.exports = (env = {}) => {
         minimize: true,
     });
 
-    // Исправленная функция для плагинов (путь строится правильно без дублирования)
-    // entryFile нужен, когда исходник называется не так, как итоговый бандл (router.js -> wex-router.js)
-    const createPluginConfigs = (entryPath, filename, library, externals = {}, entryFile = filename) => {
+    // ---------- Генерация конфигураций плагинов ----------
+
+    // entryFile позволяет использовать исходник с именем,
+    // отличающимся от имени итогового бандла.
+    // Например: router.js -> wex-router.js.
+    const createPluginConfigs = (
+        entryPath,
+        filename,
+        library,
+        externals = {},
+        entryFile = filename
+    ) => {
         const options = {
             entry: `src/plugins/${entryPath}/${entryFile}.js`,
             filename: `${filename}.js`,
@@ -117,7 +130,14 @@ module.exports = (env = {}) => {
     };
 
     // ---------- Плагины ----------
-    const docConfigs = createPluginConfigs('editor', 'wex-doc', 'WexDoc', { '../wex.js': 'jqvm' });
+
+    const docConfigs = createPluginConfigs(
+        'editor',
+        'wex-doc',
+        'WexDoc',
+        { '../wex.js': 'jqvm' }
+    );
+
     const editorConfigs = createPluginConfigs(
         'editor',
         'wex-editor',
@@ -127,21 +147,27 @@ module.exports = (env = {}) => {
             'wex-doc.js': 'WexDoc'
         }
     );
+
     const datatable = createPluginConfigs('datatable', 'wex-datatable');
     const datepicker = createPluginConfigs('datepicker', 'wex-datepicker');
     const select = createPluginConfigs('smart-select', 'wex-smart-select');
     const gallery = createPluginConfigs('carousel', 'wex-carousel');
     const dropzone = createPluginConfigs('dropzone', 'wex-dropzone');
     const highlighter = createPluginConfigs('highlighter', 'wex-code', 'WexCode');
+
     const imageEditor = createPluginConfigs(
         'image-editor',
         'wex-image-editor',
         'WexImageEditor'
     );
+
     const draggable = createPluginConfigs('draggable', 'wex-draggable');
     const monsterMenu = createPluginConfigs('monster-menu', 'wex-monster-menu');
-    // Роутер: ядро и $wire берутся из глобала jqvm (общий экземпляр с основным движком),
-    // ключи externals должны совпадать с import-путями в src/plugins/router/router.js
+
+    // ---------- Router ----------
+
+    // Ядро и $wire берутся из глобала jqvm.
+    // Используется общий экземпляр основного движка.
     const router = createPluginConfigs(
         'router',
         'wex-router',
@@ -153,10 +179,29 @@ module.exports = (env = {}) => {
         'router'
     );
 
+    // ---------- Monitoring ----------
+
+    const monitoringTracker = createPluginConfigs(
+        'monitoring',
+        'wex-monitoring-tracker',
+        'WexMonitoring'
+    );
+
+    const monitoringViewer = createPluginConfigs(
+        'monitoring',
+        'wex-monitoring-viewer',
+        'WexMonitoringViewer'
+    );
+
+    // ---------- Итоговая сборка ----------
+
     return [
-        coreBundle, coreMin,
+        coreBundle,
+        coreMin,
+
         ...docConfigs,
         ...editorConfigs,
+
         ...datatable,
         ...datepicker,
         ...select,
@@ -166,6 +211,10 @@ module.exports = (env = {}) => {
         ...imageEditor,
         ...draggable,
         ...monsterMenu,
+
+        ...monitoringTracker,
+        ...monitoringViewer,
+
         ...router,
     ];
 };

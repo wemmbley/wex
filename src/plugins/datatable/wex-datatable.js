@@ -1,106 +1,172 @@
+// src/plugins/datatable/wex-datatable.js
 /*!
- * Wex DataTable: плагин и компонент одновременно (серверный режим).
- *
- *   const dt = createDataTable({ renderers: { StatusBadge: BadgeView } })
- *   $('#app').state({ columns }).plugin(router).plugin(dt).mount()
- *   <DataTable url="/api/products" title="Products" :columns="columns" @select="onSelect"></DataTable>
- *
- * Зависимости: jQuery, Wex (window.jqvm, window.$wire), Quas. Роутер необязателен.
- */
-(function (global) {
-    'use strict'
-
-    const $ = global.jQuery || global.$
-    const { component } = global.jqvm
-
-    // элемент, на котором сработал делегированный обработчик (не зависит от реализации $)
-    const hit = (e, sel) => {
-        const t = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement)
-        return (t && t.closest && t.closest(sel)) || e.currentTarget
-    }
-
-    // ---------------------------------------------------------------- опции
-
-    const DEFAULTS = {
-        name: 'DataTable',          // имя тега: <DataTable></DataTable>
-        perPage: 15,
-        perPageOptions: [5, 10, 15, 25, 50],
-        rowKey: 'id',               // поле-идентификатор строки (выбор строк, traceby)
-        routeParam: 'page',         // ключ в query роутера (если роутер подключён)
-        caseSensitive: false,       // для текстовых операторов; переопределяется на колонке: caseSensitive
-        match: 'all',               // all | any: как комбинировать условия фильтра
-        multiSort: true,            // shift+клик по заголовку = сортировка по нескольким полям
-        renderers: {},              // { ИмяТега: WexView } — компоненты ячеек, регистрируются глобально
-        transport: null,            // (url, body) => jqXHR | Promise. По умолчанию $wire.post(url, body)
-
-        // доступные операторы по типу колонки (лишние просто удалите). На колонке: operators: [...]
-        operators: {
-            text: ['equals', 'not_equals', 'contains', 'not_contains', 'starts_with', 'ends_with',
-                'in', 'not_in', 'is_null', 'is_not_null', 'is_empty', 'is_not_empty'],
-            number: ['equals', 'not_equals', 'greater_than', 'less_than', 'greater_or_equal', 'less_or_equal',
-                'between', 'not_between', 'in', 'not_in', 'is_null', 'is_not_null'],
-            date: ['equals', 'not_equals', 'greater_than', 'less_than', 'greater_or_equal', 'less_or_equal',
-                'between', 'not_between', 'is_null', 'is_not_null'],
-            boolean: ['equals', 'not_equals', 'is_null', 'is_not_null']
-        },
-        operatorLabels: {},         // { contains: 'содержит', ... } — иначе имя оператора без "_"
-
-        // имена ключей запроса
-        request: { page: 'page', perPage: 'per_page', sort: 'sort', filters: 'filters', search: 'search', columns: 'columns' },
-
-        // где в ответе лежат данные. По умолчанию — Laravel paginate() (EloquentCollection).
-        // Допустимы пути через точку: total: 'meta.total'
-        response: { data: 'data', total: 'total', page: 'current_page', perPage: 'per_page', lastPage: 'last_page', from: 'from', to: 'to' }
-    }
-
-    const NO_VALUE = ['is_null', 'is_not_null', 'is_empty', 'is_not_empty']
-    const TWO_VALUES = ['between', 'not_between']
-    const LIST_VALUES = ['in', 'not_in']
-
-    function mergeOptions(user) {
-        const o = Object.assign({}, DEFAULTS, user)
-        ;['request', 'response', 'operators', 'operatorLabels'].forEach(k => {
-            o[k] = Object.assign({}, DEFAULTS[k], user[k])
-        })
-        return o
-    }
-
-    // ---------------------------------------------------------------- утилиты
-
-    const get = (obj, path) => String(path).split('.').reduce((v, k) => (v == null ? v : v[k]), obj)
-    const num = (v, d) => (v == null || v === '' || isNaN(+v) ? d : +v)
-    const plain = x => JSON.parse(JSON.stringify(x))
-    const closedPanel = () => ({ type: null, field: '', left: 0, top: 0 })
-    let uid = 0
-
-    function buildPages(page, last) {
-        const set = new Set([1, last, page - 1, page, page + 1])
-        const nums = [...set].filter(n => n >= 1 && n <= last).sort((a, b) => a - b)
-        const out = []
-        nums.forEach((n, i) => {
-            if (i && n - nums[i - 1] > 1) out.push({ key: 'g' + n, n: 0, label: '…', current: false })
-            out.push({ key: 'p' + n, n, label: String(n), current: n === page })
-        })
-        return out
-    }
-
-    // ---------------------------------------------------------------- шаблон
-
-    const INPUT = 'w-full rounded border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none focus:border-blue-400 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
-    const LABEL = 'mb-1 block text-[11px] text-slate-500 dark:text-slate-400'
-    const BTN = 'rounded border border-slate-300 px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800'
-    const BTN_PRIMARY = 'rounded bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700'
-    const PANEL = 'dt-panel absolute z-20 w-[290px] rounded-md border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900'
-    const PANEL_CLOSE = 'dt-close text-lg leading-none text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-    const TOOL_BTN = 'dt-open rounded p-1.5 text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-700'
-    const PAGE_BTN = 'dt-page border-y border-r border-slate-300 px-3 py-1.5 dark:border-slate-600'
-
-    function buildTemplate(o) {
-        const cellRenderers = Object.keys(o.renderers)
-            .map(n => `<${n} w-if="cell.renderer==='${n}'" :value="cell.value" :row="cell.row"></${n}>`)
-            .join('')
-
-        return `<template>
+* Wex DataTable: плагин и компонент одновременно (серверный режим).
+*
+*   const dt = createDataTable({ renderers: { StatusBadge: BadgeView } })
+*   $('#app').state({ columns }).plugin(router).plugin(dt).mount()
+*   <DataTable url="/api/products" title="Products" :columns="columns" @select="onSelect"></DataTable>
+*
+* Зависимости: jQuery, Wex (window.jqvm, window.$wire), Quas. Роутер необязателен.
+*/
+(function(global) {
+	"use strict";
+	const $ = global.jQuery || global.$;
+	const { component } = global.jqvm;
+	const hit = (e, sel) => {
+		const t = e.target && e.target.nodeType === 1 ? e.target : e.target && e.target.parentElement;
+		return t && t.closest && t.closest(sel) || e.currentTarget;
+	};
+	const DEFAULTS = {
+		name: "DataTable",
+		perPage: 15,
+		perPageOptions: [
+			5,
+			10,
+			15,
+			25,
+			50
+		],
+		rowKey: "id",
+		routeParam: "page",
+		caseSensitive: false,
+		match: "all",
+		multiSort: true,
+		renderers: {},
+		transport: null,
+		csrf: null,
+		operators: {
+			text: [
+				"equals",
+				"not_equals",
+				"contains",
+				"not_contains",
+				"starts_with",
+				"ends_with",
+				"in",
+				"not_in",
+				"is_null",
+				"is_not_null",
+				"is_empty",
+				"is_not_empty"
+			],
+			number: [
+				"equals",
+				"not_equals",
+				"greater_than",
+				"less_than",
+				"greater_or_equal",
+				"less_or_equal",
+				"between",
+				"not_between",
+				"in",
+				"not_in",
+				"is_null",
+				"is_not_null"
+			],
+			date: [
+				"equals",
+				"not_equals",
+				"greater_than",
+				"less_than",
+				"greater_or_equal",
+				"less_or_equal",
+				"between",
+				"not_between",
+				"is_null",
+				"is_not_null"
+			],
+			boolean: [
+				"equals",
+				"not_equals",
+				"is_null",
+				"is_not_null"
+			]
+		},
+		operatorLabels: {},
+		request: {
+			page: "page",
+			perPage: "per_page",
+			sort: "sort",
+			filters: "filters",
+			search: "search",
+			columns: "columns"
+		},
+		response: {
+			data: "data",
+			total: "total",
+			page: "current_page",
+			perPage: "per_page",
+			lastPage: "last_page",
+			from: "from",
+			to: "to"
+		}
+	};
+	const NO_VALUE = [
+		"is_null",
+		"is_not_null",
+		"is_empty",
+		"is_not_empty"
+	];
+	const TWO_VALUES = ["between", "not_between"];
+	const LIST_VALUES = ["in", "not_in"];
+	function mergeOptions(user) {
+		const o = Object.assign({}, DEFAULTS, user);
+		[
+			"request",
+			"response",
+			"operators",
+			"operatorLabels"
+		].forEach((k) => {
+			o[k] = Object.assign({}, DEFAULTS[k], user[k]);
+		});
+		return o;
+	}
+	const get = (obj, path) => String(path).split(".").reduce((v, k) => v == null ? v : v[k], obj);
+	const num = (v, d) => v == null || v === "" || isNaN(+v) ? d : +v;
+	const plain = (x) => JSON.parse(JSON.stringify(x));
+	const closedPanel = () => ({
+		type: null,
+		field: "",
+		left: 0,
+		top: 0
+	});
+	let uid = 0;
+	function buildPages(page, last) {
+		const nums = [.../* @__PURE__ */ new Set([
+			1,
+			last,
+			page - 1,
+			page,
+			page + 1
+		])].filter((n) => n >= 1 && n <= last).sort((a, b) => a - b);
+		const out = [];
+		nums.forEach((n, i) => {
+			if (i && n - nums[i - 1] > 1) out.push({
+				key: "g" + n,
+				n: 0,
+				label: "…",
+				current: false
+			});
+			out.push({
+				key: "p" + n,
+				n,
+				label: String(n),
+				current: n === page
+			});
+		});
+		return out;
+	}
+	const INPUT = "w-full rounded border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none focus:border-blue-400 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200";
+	const LABEL = "mb-1 block text-[11px] text-slate-500 dark:text-slate-400";
+	const BTN = "rounded border border-slate-300 px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800";
+	const BTN_PRIMARY = "rounded bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700";
+	const PANEL = "dt-panel absolute z-20 w-[290px] rounded-md border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900";
+	const PANEL_CLOSE = "dt-close text-lg leading-none text-slate-400 hover:text-slate-700 dark:hover:text-slate-200";
+	const TOOL_BTN = "dt-open rounded p-1.5 text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-700";
+	const PAGE_BTN = "dt-page border-y border-r border-slate-300 px-3 py-1.5 dark:border-slate-600";
+	function buildTemplate(o) {
+		const cellRenderers = Object.keys(o.renderers).map((n) => `<${n} w-if="cell.renderer==='${n}'" :value="cell.value" :row="cell.row"></${n}>`).join("");
+		return `<template>
 <div class="dt-card relative rounded-md border border-slate-300 bg-white text-[13px] text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
 
   <div w-if="!!search.value || !!activeFilters.length" class="flex min-h-[32px] flex-wrap items-center gap-1.5 rounded-t-md border-b border-slate-200 bg-slate-50 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800">
@@ -182,401 +248,458 @@
     </nav>
   </footer>
 </div>
-</template>`
-    }
-
-    // ---------------------------------------------------------------- фабрика
-
-    function createDataTable(userOptions) {
-        const o = mergeOptions(userOptions || {})
-
-        // renderers — глобальные компоненты (локальные не наследуются дочерними)
-        Object.keys(o.renderers).forEach(n => component(n, o.renderers[n]))
-
-        const instances = new Set()
-        let rootView = null
-
-        // ---- роутер (необязателен): если его нет, URL не трогаем вообще
-        const getRouter = () => (rootView && rootView.$router) || null
-        const routeKey = state => state.routeKey || o.routeParam
-
-        function readRoutePage(state) {
-            const r = getRouter()
-            if (!r) return null
-            const p = parseInt(r.getLocation().query[routeKey(state)], 10)
-            return p > 0 ? p : null
-        }
-
-        function writeRoutePage(state) {
-            const r = getRouter()
-            if (!r) return
-            if (readRoutePage(state) !== state.page) r.setParams({ [routeKey(state)]: state.page })
-        }
-
-        function onRoute(state) {
-            if (!state.cols.length) return
-            const p = readRoutePage(state) || 1
-            if (p !== state.page) { state.page = p; load(state) }
-        }
-
-        // ---- колонки и операторы
-        function normalize(columns) {
-            return (columns || []).map(c => {
-                const virtual = !!c.virtual
-                return Object.assign({}, c, {
-                    type: c.type || 'text',
-                    label: c.label != null ? c.label : c.field,
-                    renderer: c.renderer || '',
-                    virtual,
-                    sortable: virtual ? false : c.sortable !== false,
-                    filterable: virtual ? false : c.filterable !== false
-                })
-            })
-        }
-
-        const kindOf = op => (NO_VALUE.includes(op) ? 'none' : TWO_VALUES.includes(op) ? 'two' : LIST_VALUES.includes(op) ? 'list' : 'one')
-        const opLabel = op => o.operatorLabels[op] || op.replace(/_/g, ' ')
-
-        function opsFor(col) {
-            const list = col.operators || o.operators[col.type] || o.operators.text
-            return list.map(v => ({ value: v, label: opLabel(v) }))
-        }
-
-        function coerce(col, v) {
-            if (col.type === 'number') return Number(v)
-            if (col.type === 'boolean') return v === true || v === 'true'
-            return String(v)
-        }
-
-        function syncForm(state) {
-            const col = state.cols.find(c => c.field === state.form.field) || {}
-            const list = opsFor(col)
-            state.operatorList = list
-            if (!list.some(x => x.value === state.form.operator)) state.form.operator = list.length ? list[0].value : ''
-            const kind = kindOf(state.form.operator)
-            state.form.kind = kind
-            state.form.isBool = col.type === 'boolean'
-            state.form.inputType = col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : 'text'
-            state.form.placeholder = kind === 'two' ? 'From' : kind === 'list' ? 'a, b, c' : 'Enter a value'
-            if (state.form.isBool && !['true', 'false'].includes(String(state.form.value))) state.form.value = 'true'
-        }
-
-        // ---- производное состояние (то, что нельзя посчитать в выражениях шаблона)
-        function refresh(state) {
-            const sortMap = {}, sortUp = {}, sortDown = {}, filteredMap = {}
-            state.sort.forEach(s => { sortMap[s.field] = s.dir })
-            state.cols.forEach(c => {
-                sortUp[c.field] = sortMap[c.field] === 'desc' ? 0.3 : 1     // верхняя стрелка гаснет при desc
-                sortDown[c.field] = sortMap[c.field] === 'asc' ? 0.3 : 1    // нижняя гаснет при asc
-            })
-            state.activeFilters.forEach(f => { filteredMap[f.field] = true })
-            state.sortMap = sortMap
-            state.sortUp = sortUp
-            state.sortDown = sortDown
-            state.filteredMap = filteredMap
-            const thCls = {}, fCls = {}
-            state.cols.forEach(c => {
-                thCls[c.field] = sortMap[c.field] ? 'bg-slate-200 dark:bg-slate-700' : ''
-                fCls[c.field] = filteredMap[c.field] ? 'text-blue-600' : 'text-slate-400 hover:text-blue-600'
-            })
-            state.thCls = thCls
-            state.fCls = fCls
-            state.dim = state.loading ? 'opacity-60' : ''
-            state.topRound = (state.search.value || state.activeFilters.length) ? '' : 'rounded-t-md'
-            state.pages = buildPages(state.meta.page, state.meta.lastPage).map(p => Object.assign(p, {
-                cls: p.current ? 'bg-slate-200 dark:bg-slate-700' : 'bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-700'
-            }))
-            state.allSelected = state.rows.length > 0 && state.rows.every(r => !!state.selected[r._key])
-            state.emptyText = state.loading ? 'Loading…' : (state.error || 'No results')
-        }
-
-        // ---- запрос / ответ
-        function buildPayload(state) {
-            const k = o.request
-            const body = {}
-            body[k.page] = state.page
-            body[k.perPage] = state.perPage
-            body[k.sort] = state.sort.map(s => ({ field: s.field, dir: s.dir }))
-            body[k.search] = state.search.value ? { field: state.search.field || null, value: state.search.value } : null
-            body[k.filters] = {
-                match: o.match,
-                items: state.activeFilters.map(f => {
-                    const col = state.cols.find(c => c.field === f.field) || {}
-                    const item = { field: f.field, operator: f.operator }
-                    if (f.value !== undefined) item.value = f.value
-                    if (col.type === 'text') item.case_sensitive = col.caseSensitive != null ? !!col.caseSensitive : o.caseSensitive
-                    return item
-                })
-            }
-            body[k.columns] = state.cols.filter(c => !c.virtual).map(c => c.field)
-            return plain(body)
-        }
-
-        function apply(state, res) {
-            const m = o.response
-            const rows = get(res, m.data) || []
-            rows.forEach((r, i) => {
-                r._key = r[o.rowKey] != null ? r[o.rowKey] : 'i' + i
-                // ячейки собираем заранее: во вложенном w-for переменная внешнего цикла (row) может быть не видна.
-                // row в ячейке — копия без _cells, чтобы не было циклической ссылки
-                const copy = Object.assign({}, r)
-                r._cells = state.cols.map(c => ({
-                    key: c.field,
-                    renderer: c.renderer,
-                    value: r[c.field] === undefined ? '' : r[c.field],
-                    row: copy
-                }))
-            })
-            const page = num(get(res, m.page), state.page)
-            state.rows = rows
-            state.meta = {
-                total: num(get(res, m.total), rows.length),
-                page,
-                perPage: num(get(res, m.perPage), state.perPage),
-                lastPage: Math.max(1, num(get(res, m.lastPage), 1)),
-                from: num(get(res, m.from), 0),
-                to: num(get(res, m.to), 0)
-            }
-            state.page = page
-        }
-
-        function load(state) {
-            const token = state._token = (state._token || 0) + 1
-            const send = o.transport || ((url, body) => global.$wire.post(url, body))
-            state.loading = true
-            state.error = ''
-            refresh(state)
-            Promise.resolve(send(state.url, buildPayload(state)))
-                .then(res => { if (token === state._token) apply(state, res) })
-                .catch(() => { if (token === state._token) { state.rows = []; state.error = 'Failed to load data' } })
-                .then(() => { if (token === state._token) { state.loading = false; refresh(state) } })
-        }
-
-        // изменение сортировки/фильтров/размера страницы: на первую страницу + перезагрузка
-        function reload(state, resetPage) {
-            if (resetPage) { state.page = 1; writeRoutePage(state) }
-            load(state)
-        }
-
-        function goPage(state, p) {
-            p = Math.max(1, Math.min(p, state.meta.lastPage))
-            if (p === state.page) return
-            state.page = p
-            writeRoutePage(state)
-            load(state)
-        }
-
-        // ---- компонент
-        const view = $(buildTemplate(o).trim())
-            .state(() => ({
-                // props
-                url: '', title: '', columns: [], perPage: o.perPage, routeKey: '',
-                // данные
-                cols: [], filterable: [], fields: [], rows: [],
-                meta: { total: 0, page: 1, lastPage: 1, from: 0, to: 0 },
-                page: 1, sort: [], search: { field: '', value: '' }, activeFilters: [],
-                selected: {}, perPageOptions: o.perPageOptions,
-                // UI
-                loading: false, error: '', panel: closedPanel(),
-                form: { field: '', operator: 'equals', value: '', value2: '', kind: 'one', isBool: false, inputType: 'text', placeholder: 'Enter a value' },
-                searchForm: { field: '', value: '' }, operatorList: [],
-                // производное
-                sortMap: {}, sortUp: {}, sortDown: {}, filteredMap: {}, pages: [], allSelected: false, emptyText: 'No results', thCls: {}, fCls: {}, dim: '', topRound: 'rounded-t-md'
-            }))
-
-            .on('$mount', function (state) {
-                instances.add(state)
-                state.cols = normalize(state.columns)
-                state.fields = state.cols.filter(c => !c.virtual)
-                state.filterable = state.cols.filter(c => c.filterable)
-                state.perPage = parseInt(state.perPage, 10) || o.perPage
-                state.form.field = state.filterable.length ? state.filterable[0].field : ''
-                syncForm(state)
-                state.page = readRoutePage(state) || 1
-                refresh(state)
-                load(state)
-            })
-            .on('$unmount', function (state) { instances.delete(state) })
-            .on('$destroy', function (state) { instances.delete(state) })
-
-            // закрытие панели кликом вне её
-            .on('click', function (state) {
-                return function (e) {
-                    if (state.panel.type && !(e.target.closest && e.target.closest('.dt-panel, .dt-open'))) state.panel = closedPanel()
-                }
-            })
-
-            // открыть панель рядом с кликнутой кнопкой / колонкой
-            .on('click', '.dt-open', function (state) {
-                return function (e) {
-                    const btn = hit(e, '.dt-open')
-                    const type = btn.getAttribute('data-panel')
-                    const field = btn.getAttribute('data-field') || ''
-                    if (state.panel.type === type && state.panel.field === field) { state.panel = closedPanel(); return }
-
-                    const W = 290
-                    const card = btn.closest('.dt-card').getBoundingClientRect()
-                    const th = btn.closest('[role="columnheader"]')
-                    let left, top
-                    if (th) {
-                        const r = th.getBoundingClientRect()
-                        left = r.left - card.left
-                        top = r.bottom - card.top + 6
-                    } else {
-                        const r = btn.getBoundingClientRect()
-                        left = r.right - card.left - W
-                        top = r.bottom - card.top + 6
-                    }
-                    left = Math.max(8, Math.min(left, card.width - W - 8))
-
-                    if (type === 'filter') {
-                        if (field) {
-                            state.form.field = field
-                            state.form.operator = 'equals'
-                            state.form.value = ''
-                            state.form.value2 = ''
-                        }
-                        syncForm(state)
-                    } else {
-                        state.searchForm = { field: state.search.field || '', value: state.search.value }
-                    }
-                    state.panel = { type, field, left, top }
-                }
-            })
-            .on('click', '.dt-close', function (state) { return function () { state.panel = closedPanel() } })
-
-            .on('change', '.dt-f-field', function (state) {
-                return function (e) {
-                    state.form.field = hit(e, '.dt-f-field').value
-                    state.form.operator = 'equals'
-                    state.form.value = ''
-                    state.form.value2 = ''
-                    syncForm(state)
-                }
-            })
-            .on('change', '.dt-f-op', function (state) {
-                return function (e) { state.form.operator = hit(e, '.dt-f-op').value; syncForm(state) }
-            })
-
-            .on('click', '.dt-apply-filter', function (state) {
-                return function () {
-                    const f = state.form
-                    const col = state.cols.find(c => c.field === f.field)
-                    if (!col) return
-                    const filled = v => v != null && String(v).trim() !== ''
-                    let value, text
-                    if (f.kind === 'one') {
-                        if (!filled(f.value)) return
-                        value = coerce(col, f.value); text = '“' + f.value + '”'
-                    } else if (f.kind === 'two') {
-                        if (!filled(f.value) || !filled(f.value2)) return
-                        value = [coerce(col, f.value), coerce(col, f.value2)]; text = f.value + ' – ' + f.value2
-                    } else if (f.kind === 'list') {
-                        const parts = String(f.value || '').split(',').map(s => s.trim()).filter(Boolean)
-                        if (!parts.length) return
-                        value = parts.map(s => coerce(col, s)); text = parts.join(', ')
-                    }
-                    if (Array.isArray(value) ? value.some(Number.isNaN) : Number.isNaN(value)) return
-                    state.activeFilters.push({
-                        id: ++uid, field: col.field, operator: f.operator, value,
-                        label: col.label + ': ' + opLabel(f.operator) + (text ? ' ' + text : '')
-                    })
-                    state.panel = closedPanel()
-                    state.form.value = ''
-                    state.form.value2 = ''
-                    refresh(state)
-                    reload(state, true)
-                }
-            })
-            .on('click', '.dt-remove', function (state) {
-                return function (e) {
-                    const id = hit(e, '.dt-remove').getAttribute('data-id')
-                    const i = state.activeFilters.findIndex(f => String(f.id) === id)
-                    if (i < 0) return
-                    state.activeFilters.splice(i, 1)
-                    refresh(state)
-                    reload(state, true)
-                }
-            })
-
-            .on('click', '.dt-apply-search', function (state) {
-                return function () {
-                    state.search = { field: state.searchForm.field || '', value: String(state.searchForm.value || '').trim() }
-                    state.panel = closedPanel()
-                    reload(state, true)
-                }
-            })
-            .on('click', '.dt-clear-search', function (state) {
-                return function () { state.search = { field: '', value: '' }; reload(state, true) }
-            })
-
-            // сортировка: клик = asc -> desc -> снять; shift+клик = добавить к текущей
-            .on('click', '.dt-sort', function (state) {
-                return function (e) {
-                    const field = hit(e, '.dt-sort').getAttribute('data-field')
-                    const shift = !!(e.shiftKey || (e.originalEvent && e.originalEvent.shiftKey))
-                    const cur = state.sort.find(s => s.field === field)
-                    const next = !cur ? 'asc' : cur.dir === 'asc' ? 'desc' : null
-                    let list = []
-                    if (o.multiSort && shift) {
-                        list = state.sort.map(s => ({ field: s.field, dir: s.dir }))
-                        const i = list.findIndex(s => s.field === field)
-                        if (!next) list.splice(i, 1)
-                        else if (i >= 0) list[i].dir = next
-                        else list.push({ field, dir: next })
-                    } else if (next) {
-                        list = [{ field, dir: next }]
-                    }
-                    state.sort = list
-                    refresh(state)
-                    reload(state, true)
-                }
-            })
-
-            // пагинация
-            .on('click', '.dt-page', function (state) {
-                return function (e) {
-                    const v = hit(e, '.dt-page').getAttribute('data-page')
-                    const p = v === 'prev' ? state.page - 1 : v === 'next' ? state.page + 1 : parseInt(v, 10)
-                    if (p) goPage(state, p)
-                }
-            })
-            .on('change', '.dt-per-page', function (state) {
-                return function (e) {
-                    state.perPage = parseInt(hit(e, '.dt-per-page').value, 10) || o.perPage
-                    reload(state, true)
-                }
-            })
-
-            // выбор строк (ключи сохраняются между страницами); событие @select отдаёт массив ключей
-            .on('change', '.dt-select', function (state) {
-                const v = this
-                return function (e) {
-                    const el = hit(e, '.dt-select')
-                    state.selected[el.getAttribute('data-key')] = el.checked
-                    refresh(state)
-                    v.emit('select', Object.keys(state.selected).filter(k => state.selected[k]))
-                }
-            })
-            .on('change', '.dt-select-all', function (state) {
-                const v = this
-                return function (e) {
-                    const checked = hit(e, '.dt-select-all').checked
-                    state.rows.forEach(r => { state.selected[r._key] = checked })
-                    refresh(state)
-                    v.emit('select', Object.keys(state.selected).filter(k => state.selected[k]))
-                }
-            })
-
-        component(o.name, view)
-
-        // ---- плагин: нужен, чтобы достать роутер корневого view и слушать $route
-        return function () {
-            rootView = (this && this.view) || null
-            if (rootView) rootView.on('$route', function () { instances.forEach(onRoute) })
-            return {}
-        }
-    }
-
-    global.createDataTable = createDataTable
-})(window)
+</template>`;
+	}
+	/** POST JSON с CSRF-токеном: csrf — строка-токен или true (берётся из <meta name="csrf-token">). */
+	function csrfPost(url, body, csrf) {
+		const token = csrf === true ? ((document.querySelector('meta[name=csrf-token]') || {}).content || '') : String(csrf);
+		return fetch(url, {
+			method: 'POST',
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': token },
+			body: JSON.stringify(body)
+		}).then((r) => r.ok ? r.json() : Promise.reject(r));
+	}
+	function createDataTable(userOptions) {
+		const o = mergeOptions(userOptions || {});
+		Object.keys(o.renderers).forEach((n) => component(n, o.renderers[n]));
+		const instances = /* @__PURE__ */ new Set();
+		let rootView = null;
+		const getRouter = () => rootView && rootView.$router || null;
+		const routeKey = (state) => state.routeKey || o.routeParam;
+		function readRoutePage(state) {
+			const r = getRouter();
+			if (!r) return null;
+			const p = parseInt(r.getLocation().query[routeKey(state)], 10);
+			return p > 0 ? p : null;
+		}
+		function writeRoutePage(state) {
+			const r = getRouter();
+			if (!r) return;
+			if (readRoutePage(state) !== state.page) r.setParams({ [routeKey(state)]: state.page });
+		}
+		function onRoute(state) {
+			if (!state.cols.length) return;
+			const p = readRoutePage(state) || 1;
+			if (p !== state.page) {
+				state.page = p;
+				load(state);
+			}
+		}
+		function normalize(columns) {
+			return (columns || []).map((c) => {
+				const virtual = !!c.virtual;
+				return Object.assign({}, c, {
+					type: c.type || "text",
+					label: c.label != null ? c.label : c.field,
+					renderer: c.renderer || "",
+					virtual,
+					sortable: virtual ? false : c.sortable !== false,
+					filterable: virtual ? false : c.filterable !== false
+				});
+			});
+		}
+		const kindOf = (op) => NO_VALUE.includes(op) ? "none" : TWO_VALUES.includes(op) ? "two" : LIST_VALUES.includes(op) ? "list" : "one";
+		const opLabel = (op) => o.operatorLabels[op] || op.replace(/_/g, " ");
+		function opsFor(col) {
+			return (col.operators || o.operators[col.type] || o.operators.text).map((v) => ({
+				value: v,
+				label: opLabel(v)
+			}));
+		}
+		function coerce(col, v) {
+			if (col.type === "number") return Number(v);
+			if (col.type === "boolean") return v === true || v === "true";
+			return String(v);
+		}
+		function syncForm(state) {
+			const col = state.cols.find((c) => c.field === state.form.field) || {};
+			const list = opsFor(col);
+			state.operatorList = list;
+			if (!list.some((x) => x.value === state.form.operator)) state.form.operator = list.length ? list[0].value : "";
+			const kind = kindOf(state.form.operator);
+			state.form.kind = kind;
+			state.form.isBool = col.type === "boolean";
+			state.form.inputType = col.type === "number" ? "number" : col.type === "date" ? "date" : "text";
+			state.form.placeholder = kind === "two" ? "From" : kind === "list" ? "a, b, c" : "Enter a value";
+			if (state.form.isBool && !["true", "false"].includes(String(state.form.value))) state.form.value = "true";
+		}
+		function refresh(state) {
+			const sortMap = {}, sortUp = {}, sortDown = {}, filteredMap = {};
+			state.sort.forEach((s) => {
+				sortMap[s.field] = s.dir;
+			});
+			state.cols.forEach((c) => {
+				sortUp[c.field] = sortMap[c.field] === "desc" ? .3 : 1;
+				sortDown[c.field] = sortMap[c.field] === "asc" ? .3 : 1;
+			});
+			state.activeFilters.forEach((f) => {
+				filteredMap[f.field] = true;
+			});
+			state.sortMap = sortMap;
+			state.sortUp = sortUp;
+			state.sortDown = sortDown;
+			state.filteredMap = filteredMap;
+			const thCls = {}, fCls = {};
+			state.cols.forEach((c) => {
+				thCls[c.field] = sortMap[c.field] ? "bg-slate-200 dark:bg-slate-700" : "";
+				fCls[c.field] = filteredMap[c.field] ? "text-blue-600" : "text-slate-400 hover:text-blue-600";
+			});
+			state.thCls = thCls;
+			state.fCls = fCls;
+			state.dim = state.loading ? "opacity-60" : "";
+			state.topRound = state.search.value || state.activeFilters.length ? "" : "rounded-t-md";
+			state.pages = buildPages(state.meta.page, state.meta.lastPage).map((p) => Object.assign(p, { cls: p.current ? "bg-slate-200 dark:bg-slate-700" : "bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-700" }));
+			state.allSelected = state.rows.length > 0 && state.rows.every((r) => !!state.selected[r._key]);
+			state.emptyText = state.loading ? "Loading…" : state.error || "No results";
+		}
+		function buildPayload(state) {
+			const k = o.request;
+			const body = {};
+			body[k.page] = state.page;
+			body[k.perPage] = state.perPage;
+			body[k.sort] = state.sort.map((s) => ({
+				field: s.field,
+				dir: s.dir
+			}));
+			body[k.search] = state.search.value ? {
+				field: state.search.field || null,
+				value: state.search.value
+			} : null;
+			body[k.filters] = {
+				match: o.match,
+				items: state.activeFilters.map((f) => {
+					const col = state.cols.find((c) => c.field === f.field) || {};
+					const item = {
+						field: f.field,
+						operator: f.operator
+					};
+					if (f.value !== void 0) item.value = f.value;
+					if (col.type === "text") item.case_sensitive = col.caseSensitive != null ? !!col.caseSensitive : o.caseSensitive;
+					return item;
+				})
+			};
+			body[k.columns] = state.cols.filter((c) => !c.virtual).map((c) => c.field);
+			return plain(body);
+		}
+		function apply(state, res) {
+			const m = o.response;
+			const rows = get(res, m.data) || [];
+			rows.forEach((r, i) => {
+				r._key = r[o.rowKey] != null ? r[o.rowKey] : "i" + i;
+				const copy = Object.assign({}, r);
+				r._cells = state.cols.map((c) => ({
+					key: c.field,
+					renderer: c.renderer,
+					value: r[c.field] === void 0 ? "" : r[c.field],
+					row: copy
+				}));
+			});
+			const page = num(get(res, m.page), state.page);
+			state.rows = rows;
+			state.meta = {
+				total: num(get(res, m.total), rows.length),
+				page,
+				perPage: num(get(res, m.perPage), state.perPage),
+				lastPage: Math.max(1, num(get(res, m.lastPage), 1)),
+				from: num(get(res, m.from), 0),
+				to: num(get(res, m.to), 0)
+			};
+			state.page = page;
+		}
+		function load(state) {
+			const token = state._token = (state._token || 0) + 1;
+			const send = o.transport || ((url, body) => o.csrf ? csrfPost(url, body, o.csrf) : global.$wire.post(url, body));
+			state.loading = true;
+			state.error = "";
+			refresh(state);
+			Promise.resolve(send(state.url, buildPayload(state))).then((res) => {
+				if (token === state._token) apply(state, res);
+			}).catch(() => {
+				if (token === state._token) {
+					state.rows = [];
+					state.error = "Failed to load data";
+				}
+			}).then(() => {
+				if (token === state._token) {
+					state.loading = false;
+					refresh(state);
+				}
+			});
+		}
+		function reload(state, resetPage) {
+			if (resetPage) {
+				state.page = 1;
+				writeRoutePage(state);
+			}
+			load(state);
+		}
+		function goPage(state, p) {
+			p = Math.max(1, Math.min(p, state.meta.lastPage));
+			if (p === state.page) return;
+			state.page = p;
+			writeRoutePage(state);
+			load(state);
+		}
+		const view = $(buildTemplate(o).trim()).state(() => ({
+			url: "",
+			title: "",
+			columns: [],
+			perPage: o.perPage,
+			routeKey: "",
+			cols: [],
+			filterable: [],
+			fields: [],
+			rows: [],
+			meta: {
+				total: 0,
+				page: 1,
+				lastPage: 1,
+				from: 0,
+				to: 0
+			},
+			page: 1,
+			sort: [],
+			search: {
+				field: "",
+				value: ""
+			},
+			activeFilters: [],
+			selected: {},
+			perPageOptions: o.perPageOptions,
+			loading: false,
+			error: "",
+			panel: closedPanel(),
+			form: {
+				field: "",
+				operator: "equals",
+				value: "",
+				value2: "",
+				kind: "one",
+				isBool: false,
+				inputType: "text",
+				placeholder: "Enter a value"
+			},
+			searchForm: {
+				field: "",
+				value: ""
+			},
+			operatorList: [],
+			sortMap: {},
+			sortUp: {},
+			sortDown: {},
+			filteredMap: {},
+			pages: [],
+			allSelected: false,
+			emptyText: "No results",
+			thCls: {},
+			fCls: {},
+			dim: "",
+			topRound: "rounded-t-md"
+		})).on("$mount", function(state) {
+			instances.add(state);
+			state.cols = normalize(state.columns);
+			state.fields = state.cols.filter((c) => !c.virtual);
+			state.filterable = state.cols.filter((c) => c.filterable);
+			state.perPage = parseInt(state.perPage, 10) || o.perPage;
+			state.form.field = state.filterable.length ? state.filterable[0].field : "";
+			syncForm(state);
+			state.page = readRoutePage(state) || 1;
+			refresh(state);
+			load(state);
+		}).on("$unmount", function(state) {
+			instances.delete(state);
+		}).on("$destroy", function(state) {
+			instances.delete(state);
+		}).on("click", function(state) {
+			return function(e) {
+				if (state.panel.type && !(e.target.closest && e.target.closest(".dt-panel, .dt-open"))) state.panel = closedPanel();
+			};
+		}).on("click", ".dt-open", function(state) {
+			return function(e) {
+				const btn = hit(e, ".dt-open");
+				const type = btn.getAttribute("data-panel");
+				const field = btn.getAttribute("data-field") || "";
+				if (state.panel.type === type && state.panel.field === field) {
+					state.panel = closedPanel();
+					return;
+				}
+				const W = 290;
+				const card = btn.closest(".dt-card").getBoundingClientRect();
+				const th = btn.closest("[role=\"columnheader\"]");
+				let left, top;
+				if (th) {
+					const r = th.getBoundingClientRect();
+					left = r.left - card.left;
+					top = r.bottom - card.top + 6;
+				} else {
+					const r = btn.getBoundingClientRect();
+					left = r.right - card.left - W;
+					top = r.bottom - card.top + 6;
+				}
+				left = Math.max(8, Math.min(left, card.width - W - 8));
+				if (type === "filter") {
+					if (field) {
+						state.form.field = field;
+						state.form.operator = "equals";
+						state.form.value = "";
+						state.form.value2 = "";
+					}
+					syncForm(state);
+				} else state.searchForm = {
+					field: state.search.field || "",
+					value: state.search.value
+				};
+				state.panel = {
+					type,
+					field,
+					left,
+					top
+				};
+			};
+		}).on("click", ".dt-close", function(state) {
+			return function() {
+				state.panel = closedPanel();
+			};
+		}).on("change", ".dt-f-field", function(state) {
+			return function(e) {
+				state.form.field = hit(e, ".dt-f-field").value;
+				state.form.operator = "equals";
+				state.form.value = "";
+				state.form.value2 = "";
+				syncForm(state);
+			};
+		}).on("change", ".dt-f-op", function(state) {
+			return function(e) {
+				state.form.operator = hit(e, ".dt-f-op").value;
+				syncForm(state);
+			};
+		}).on("click", ".dt-apply-filter", function(state) {
+			return function() {
+				const f = state.form;
+				const col = state.cols.find((c) => c.field === f.field);
+				if (!col) return;
+				const filled = (v) => v != null && String(v).trim() !== "";
+				let value, text;
+				if (f.kind === "one") {
+					if (!filled(f.value)) return;
+					value = coerce(col, f.value);
+					text = "“" + f.value + "”";
+				} else if (f.kind === "two") {
+					if (!filled(f.value) || !filled(f.value2)) return;
+					value = [coerce(col, f.value), coerce(col, f.value2)];
+					text = f.value + " – " + f.value2;
+				} else if (f.kind === "list") {
+					const parts = String(f.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+					if (!parts.length) return;
+					value = parts.map((s) => coerce(col, s));
+					text = parts.join(", ");
+				}
+				if (Array.isArray(value) ? value.some(Number.isNaN) : Number.isNaN(value)) return;
+				state.activeFilters.push({
+					id: ++uid,
+					field: col.field,
+					operator: f.operator,
+					value,
+					label: col.label + ": " + opLabel(f.operator) + (text ? " " + text : "")
+				});
+				state.panel = closedPanel();
+				state.form.value = "";
+				state.form.value2 = "";
+				refresh(state);
+				reload(state, true);
+			};
+		}).on("click", ".dt-remove", function(state) {
+			return function(e) {
+				const id = hit(e, ".dt-remove").getAttribute("data-id");
+				const i = state.activeFilters.findIndex((f) => String(f.id) === id);
+				if (i < 0) return;
+				state.activeFilters.splice(i, 1);
+				refresh(state);
+				reload(state, true);
+			};
+		}).on("click", ".dt-apply-search", function(state) {
+			return function() {
+				state.search = {
+					field: state.searchForm.field || "",
+					value: String(state.searchForm.value || "").trim()
+				};
+				state.panel = closedPanel();
+				reload(state, true);
+			};
+		}).on("click", ".dt-clear-search", function(state) {
+			return function() {
+				state.search = {
+					field: "",
+					value: ""
+				};
+				reload(state, true);
+			};
+		}).on("click", ".dt-sort", function(state) {
+			return function(e) {
+				const field = hit(e, ".dt-sort").getAttribute("data-field");
+				const shift = !!(e.shiftKey || e.originalEvent && e.originalEvent.shiftKey);
+				const cur = state.sort.find((s) => s.field === field);
+				const next = !cur ? "asc" : cur.dir === "asc" ? "desc" : null;
+				let list = [];
+				if (o.multiSort && shift) {
+					list = state.sort.map((s) => ({
+						field: s.field,
+						dir: s.dir
+					}));
+					const i = list.findIndex((s) => s.field === field);
+					if (!next) list.splice(i, 1);
+					else if (i >= 0) list[i].dir = next;
+					else list.push({
+						field,
+						dir: next
+					});
+				} else if (next) list = [{
+					field,
+					dir: next
+				}];
+				state.sort = list;
+				refresh(state);
+				reload(state, true);
+			};
+		}).on("click", ".dt-page", function(state) {
+			return function(e) {
+				const v = hit(e, ".dt-page").getAttribute("data-page");
+				const p = v === "prev" ? state.page - 1 : v === "next" ? state.page + 1 : parseInt(v, 10);
+				if (p) goPage(state, p);
+			};
+		}).on("change", ".dt-per-page", function(state) {
+			return function(e) {
+				state.perPage = parseInt(hit(e, ".dt-per-page").value, 10) || o.perPage;
+				reload(state, true);
+			};
+		}).on("change", ".dt-select", function(state) {
+			const v = this;
+			return function(e) {
+				const el = hit(e, ".dt-select");
+				state.selected[el.getAttribute("data-key")] = el.checked;
+				refresh(state);
+				v.emit("select", Object.keys(state.selected).filter((k) => state.selected[k]));
+			};
+		}).on("change", ".dt-select-all", function(state) {
+			const v = this;
+			return function(e) {
+				const checked = hit(e, ".dt-select-all").checked;
+				state.rows.forEach((r) => {
+					state.selected[r._key] = checked;
+				});
+				refresh(state);
+				v.emit("select", Object.keys(state.selected).filter((k) => state.selected[k]));
+			};
+		});
+		component(o.name, view);
+		return function() {
+			rootView = this && this.view || null;
+			if (rootView) rootView.on("$route", function() {
+				instances.forEach(onRoute);
+			});
+			return {};
+		};
+	}
+	global.createDataTable = createDataTable;
+})(window);

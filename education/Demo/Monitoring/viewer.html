@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wex Monitoring Viewer</title>
+<style>html,body{margin:0;background:#f6f7fb}@media(prefers-color-scheme:dark){html,body{background:#0f1117}}</style>
+</head>
+<body>
+<div id="v"></div>
+<script src="../../../dist/plugins/wex-monitoring-viewer.js"></script>
+<script>
+  // источник: коллектор отдаёт все события по /api/events. Страницы для heatmap открываются тем же origin.
+  WexMonitoringViewer.mount('#v', { source: 'http://localhost:3000/api/events', goals: ['purchase'] })
+</script>
+</body>
+</html>

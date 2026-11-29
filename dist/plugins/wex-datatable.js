@@ -33,6 +33,7 @@
 		multiSort: true,
 		renderers: {},
 		transport: null,
+		csrf: null,
 		operators: {
 			text: [
 				"equals",
@@ -249,6 +250,20 @@
 </div>
 </template>`;
 	}
+	/** POST JSON с CSRF-токеном: csrf — строка-токен или true (берётся из <meta name="csrf-token">). */
+	function csrfPost(url, body, csrf) {
+		const token = csrf === true ? (document.querySelector("meta[name=csrf-token]") || {}).content || "" : String(csrf);
+		return fetch(url, {
+			method: "POST",
+			credentials: "same-origin",
+			headers: {
+				"Content-Type": "application/json",
+				"Accept": "application/json",
+				"X-CSRF-TOKEN": token
+			},
+			body: JSON.stringify(body)
+		}).then((r) => r.ok ? r.json() : Promise.reject(r));
+	}
 	function createDataTable(userOptions) {
 		const o = mergeOptions(userOptions || {});
 		Object.keys(o.renderers).forEach((n) => component(n, o.renderers[n]));
@@ -398,7 +413,7 @@
 		}
 		function load(state) {
 			const token = state._token = (state._token || 0) + 1;
-			const send = o.transport || ((url, body) => global.$wire.post(url, body));
+			const send = o.transport || ((url, body) => o.csrf ? csrfPost(url, body, o.csrf) : global.$wire.post(url, body));
 			state.loading = true;
 			state.error = "";
 			refresh(state);

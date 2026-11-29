@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wex Monitoring demo</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 30px auto; padding: 0 16px; color: #222 }
+  button, a.btn { padding: 8px 14px; margin: 4px 6px 4px 0; cursor: pointer; display: inline-block }
+  .spacer { height: 1600px; background: linear-gradient(#eef, #fee) }
+  .dead { padding: 10px; background: #fde68a; cursor: pointer; display: inline-block }
+  nav a { margin-right: 12px }
+</style>
+</head>
+<body>
+<h1>Wex Monitoring</h1>
+<nav>
+  <a href="/home" id="nav-home">home</a>
+  <a href="/pricing?utm_source=demo" id="nav-pricing">pricing</a>
+</nav>
+
+<template id="app">
+  <h2>{{ page }}</h2>
+  <button id="b-nav" w-on="click:go('/pricing')">SPA → /pricing</button>
+  <button id="b-track" w-track="'signup', { plan: plan }">w-track signup</button>
+  <button id="b-data" data-track="subscribe" data-track-plan="pro">data-track</button>
+  <button id="b-method" w-on="click:send">view.track()</button>
+  <button id="b-err" w-on="click:boom">throw error</button>
+  <a class="btn" id="a-out" href="https://example.org/some/path?token=SECRET">outbound</a>
+  <a class="btn" id="a-dl" href="/files/report.pdf?x=1" onclick="return false">download</a>
+  <div class="dead" id="dead">выглядит кликабельным, но ничего не делает</div>
+  <input id="secret" value="my-password-123" type="password">
+</template>
+
+<div class="spacer"></div>
+<p id="end">Конец страницы</p>
+
+<script src="../../../dist/wex.js"></script>
+<script src="../../../dist/plugins/wex-monitoring-tracker.js"></script>
+<script>
+  const app = $('#app').state(() => ({ page: 'Home', plan: 'pro' }))
+    .plugin(WexMonitoring.plugin({ endpoint: 'http://localhost:3000/api/collect', site: 'demo', debug: true, flushInterval: 1000 }))
+  app.fn('go', (state, url) => { history.pushState({}, '', url); state.page = 'Pricing'; document.title = 'Pricing' })
+  app.fn('send', function () { this.track('from_view', { ok: true }) })
+  app.fn('boom', () => { setTimeout(() => { throw new Error('demo boom') }, 0) })
+  app.mount()
+</script>
+</body>
+</html>

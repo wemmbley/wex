@@ -1,0 +1,20 @@
+const V = require(process.env.VIEWER || '../wex/wex/dist/plugins/wex-monitoring-viewer.js')
+const A = V.analyze
+const ev = A.prepare(JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8')))
+const o = A.overview(ev)
+console.log('OVERVIEW', { sessions: o.sessions, visitors: o.visitors, pv: o.pageviews, eng: Math.round(o.avgEng), bounce: o.bounce, dev: o.devices, goals: o.goals, cart: o.cart })
+const fs = A.forms(ev)
+fs.forEach(f => {
+  console.log('\nFORM', f.name, { views: f.views, starts: f.starts, done: f.done, abandoned: f.abandoned, abandonRate: f.abandonRate, errors: f.errors, doneMode: f.doneMode, worstField: f.worstField, avgDur: Math.round(f.avgDur) })
+  f.steps.forEach(s => { console.log('  step', s.n, s.name, 'reached', s.reached, 'passed', s.passed, 'dropped', s.dropped); s.fields.forEach(x => console.log('     ', x.k.padEnd(8), 'touched', x.touchedRate + '%', 'filled', x.filledRate + '%', 'blankPassed', x.blankPassed, 'blankLeft', x.blankLeft, 'lastHere', x.lastHere, 'ms', Math.round(x.avgMs), 'inv', x.inv)) })
+})
+const af = A.autoFunnels(ev)
+af.forEach(f => { console.log('\nFUNNEL', f.name); const r = A.funnel(ev, f.steps); r.rows.forEach((x, i) => console.log('  ', x.label.padEnd(34), x.count, x.fromFirst + '%', 'prev ' + x.fromPrev + '%', i === r.worst ? '<-- worst' : '')) })
+const is = A.issues(ev); console.log('\nISSUES rage', is.rage.slice(0, 3).map(r => r.sel + ':' + r.n), 'dead', is.dead.length, 'errors', is.errors.map(e => e.message.slice(0, 30) + ' x' + e.n), 'vitals', is.vitals.map(v => [v.path, v.lcp, v.cls]))
+const path = '/src/plugins/monitoring/demo/shop.html'
+const els = A.elements(ev, { path, dev: 'desktop', layer: 'page' }); console.log('\nTOP ELEMENTS desktop', els.slice(0, 5).map(e => `${e.sel} ${e.clicks} (${e.share}%)`))
+console.log('layers', A.layersFor(ev, path, 'desktop'))
+const h = A.heat(ev, { path, dev: 'desktop', mode: 'click', layer: 'page', W: 1280 }); console.log('heat click pts', h.n, 'medW', h.medW, 'medH', h.medH)
+const hl = A.heat(ev, { path, dev: 'desktop', mode: 'click', layer: 'cart-modal', W: 1280 }); console.log('heat layer pts', hl.n)
+const hm = A.heat(ev, { path, dev: 'desktop', mode: 'move', layer: 'page', W: 1280 }); console.log('heat move pts', hm.n)
+const sr = A.scrollReach(ev, { path, dev: 'desktop' }, h.medH || 2000); console.log('scroll views', sr.views, sr.marks)
